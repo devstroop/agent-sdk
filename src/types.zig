@@ -571,3 +571,131 @@ pub const PermissionReplyRequest = struct {
     requestID: []const u8,
     action: []const u8, // "allow" or "deny"
 };
+
+// ── Tests ───────────────────────────────────────────────────────────────────
+
+test "ToolState.status: pending" {
+    const testing = @import("std").testing;
+    const state = ToolState{ .pending = .{ .input = .null, .raw = "{}" } };
+    try testing.expectEqualStrings("pending", state.status());
+}
+
+test "ToolState.status: running" {
+    const testing = @import("std").testing;
+    const state = ToolState{ .running = .{ .input = .null, .time = .{ .start = 0 } } };
+    try testing.expectEqualStrings("running", state.status());
+}
+
+test "ToolState.status: completed" {
+    const testing = @import("std").testing;
+    const state = ToolState{ .completed = .{ .input = .null, .output = "done", .title = "ok", .time = .{ .start = 0 } } };
+    try testing.expectEqualStrings("completed", state.status());
+}
+
+test "ToolState.status: error" {
+    const testing = @import("std").testing;
+    const state = ToolState{ .err = .{ .input = .null, .err_msg = "boom", .time = .{ .start = 0 } } };
+    try testing.expectEqualStrings("error", state.status());
+}
+
+test "SessionStatus.typeStr: idle" {
+    const testing = @import("std").testing;
+    try testing.expectEqualStrings("idle", SessionStatus.idle.typeStr());
+}
+
+test "SessionStatus.typeStr: busy" {
+    const testing = @import("std").testing;
+    try testing.expectEqualStrings("busy", SessionStatus.busy.typeStr());
+}
+
+test "SessionStatus.typeStr: retry" {
+    const testing = @import("std").testing;
+    try testing.expectEqualStrings("retry", (SessionStatus{ .retry = .{ .attempt = 1, .message = "x", .next = 2 } }).typeStr());
+}
+
+test "Session.clone: round-trip preserves fields" {
+    const testing = @import("std").testing;
+    const allocator = testing.allocator;
+
+    const original = Session{
+        .id = "ses-123",
+        .slug = "my-session",
+        .projectID = "proj-1",
+        .directory = "/tmp/test",
+        .title = "Test Session",
+        .version = "1.0.0",
+        .workspaceID = "ws-1",
+        .path = "/tmp/test/path",
+        .parentID = "ses-parent",
+        .agent = "ask",
+        .time = .{ .created = 100, .updated = 200 },
+        .cost = 0.05,
+        .tokens = TokenUsage{ .input = 100, .output = 50, .reasoning = 0, .cache = .{ .read = 0, .write = 0 } },
+        .model = ModelRef{ .id = "gpt-4", .providerID = "openai", .variant = "turbo" },
+        .share = SessionShare{ .url = "https://share.example.com/ses-123" },
+    };
+
+    const cloned = try original.clone(allocator);
+    defer cloned.deinit(allocator);
+
+    try testing.expectEqualStrings(original.id, cloned.id);
+    try testing.expectEqualStrings(original.slug, cloned.slug);
+    try testing.expectEqualStrings(original.title, cloned.title);
+    try testing.expectEqualStrings(original.agent.?, cloned.agent.?);
+    try testing.expectEqualStrings(original.model.?.id, cloned.model.?.id);
+    try testing.expectEqualStrings(original.model.?.providerID, cloned.model.?.providerID);
+    try testing.expectEqualStrings(original.share.?.url, cloned.share.?.url);
+    try testing.expectEqual(original.time.created, cloned.time.created);
+    try testing.expectEqual(original.cost.?, cloned.cost.?);
+}
+
+test "AgentInfo.clone: round-trip" {
+    const testing = @import("std").testing;
+    const allocator = testing.allocator;
+
+    const original = AgentInfo{
+        .name = "explore",
+        .description = "Explores codebases",
+        .mode = "run",
+        .model = ModelRef{ .id = "gpt-4", .providerID = "openai" },
+    };
+
+    const cloned = try original.clone(allocator);
+    defer cloned.deinit(allocator);
+
+    try testing.expectEqualStrings(original.name, cloned.name);
+    try testing.expectEqualStrings(original.mode, cloned.mode);
+    try testing.expectEqualStrings(original.description.?, cloned.description.?);
+    try testing.expectEqualStrings(original.model.?.id, cloned.model.?.id);
+}
+
+test "Message.role: user" {
+    const testing = @import("std").testing;
+    const msg = Message{ .user = .{
+        .id = "1",
+        .sessionID = "s1",
+        .time = .{ .created = 0 },
+        .agent = "ask",
+        .model = .{ .id = "m", .providerID = "p" },
+    } };
+    try testing.expectEqualStrings("user", msg.role());
+}
+
+test "Message.role: assistant" {
+    const testing = @import("std").testing;
+    const msg = Message{ .assistant = .{
+        .id = "1",
+        .sessionID = "s1",
+        .role = "assistant",
+        .time = .{ .created = 0 },
+        .parentID = "p",
+        .modelID = "m",
+        .providerID = "p",
+        .mode = "run",
+        .agent = "ask",
+        .path = .{ .cwd = ".", .root = "." },
+        .cost = 0,
+        .tokens = .{ .input = 0, .output = 0, .reasoning = 0, .cache = .{ .read = 0, .write = 0 } },
+    } };
+    try testing.expectEqualStrings("assistant", msg.role());
+}

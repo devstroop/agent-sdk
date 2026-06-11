@@ -27,7 +27,7 @@ fn parseContent(allocator: std.mem.Allocator, result: std.json.Value) ![]const u
     };
     if (content_arr != .array) return error.McpInvalidResponse;
 
-    var output = std.ArrayList(u8).initCapacity(allocator, 4096) catch unreachable;
+    var output = try std.ArrayList(u8).initCapacity(allocator, 4096);
     for (content_arr.array.items) |item| {
         if (item != .object) continue;
         const ctype = item.object.get("type") orelse continue;
@@ -55,7 +55,7 @@ fn readBody(response: *std.http.Client.Response, max_size: usize, allocator: std
 /// Read a single line (up to \n) from an Io.Reader into an ArrayList.
 /// Returns the line without the trailing \n. Null on EOF.
 fn readLine(allocator: std.mem.Allocator, reader: *std.Io.Reader, buf: []u8) !?[]u8 {
-    var line = std.ArrayList(u8).initCapacity(allocator, 256) catch unreachable;
+    var line = try std.ArrayList(u8).initCapacity(allocator, 256);
     errdefer line.deinit(allocator);
 
     while (true) {
@@ -147,28 +147,28 @@ pub const Client = struct {
 
     // ── Factory methods per transport ───────────────────────────────────
 
-    pub fn initHttp(allocator: std.mem.Allocator, io: std.Io, url: []const u8, server_name: []const u8) Client {
+    pub fn initHttp(allocator: std.mem.Allocator, io: std.Io, url: []const u8, server_name: []const u8) !Client {
         return Client{
             .allocator = allocator,
             .io = io,
-            .server_name = allocator.dupe(u8, server_name) catch unreachable,
-            .transport = .{ .http = allocator.dupe(u8, url) catch unreachable },
+            .server_name = try allocator.dupe(u8, server_name),
+            .transport = .{ .http = try allocator.dupe(u8, url) },
         };
     }
 
-    pub fn initStdio(allocator: std.mem.Allocator, io: std.Io, command: []const u8, args: []const []const u8, env: ?std.StringHashMap([]const u8), server_name: []const u8) Client {
+    pub fn initStdio(allocator: std.mem.Allocator, io: std.Io, command: []const u8, args: []const []const u8, env: ?std.StringHashMap([]const u8), server_name: []const u8) !Client {
         // Dup args array
-        const args_copy = allocator.alloc([]const u8, args.len) catch unreachable;
+        const args_copy = try allocator.alloc([]const u8, args.len);
         for (args, 0..) |arg, i| {
-            args_copy[i] = allocator.dupe(u8, arg) catch unreachable;
+            args_copy[i] = try allocator.dupe(u8, arg);
         }
         return Client{
             .allocator = allocator,
             .io = io,
-            .server_name = allocator.dupe(u8, server_name) catch unreachable,
+            .server_name = try allocator.dupe(u8, server_name),
             .transport = .{
                 .stdio = .{
-                    .command = allocator.dupe(u8, command) catch unreachable,
+                    .command = try allocator.dupe(u8, command),
                     .args = args_copy,
                     .env = env, // owned by caller (config)
                     .child = null,
@@ -179,13 +179,13 @@ pub const Client = struct {
         };
     }
 
-    pub fn initSse(allocator: std.mem.Allocator, io: std.Io, url: []const u8, server_name: []const u8) Client {
+    pub fn initSse(allocator: std.mem.Allocator, io: std.Io, url: []const u8, server_name: []const u8) !Client {
         return Client{
             .allocator = allocator,
             .io = io,
-            .server_name = allocator.dupe(u8, server_name) catch unreachable,
+            .server_name = try allocator.dupe(u8, server_name),
             .transport = .{ .sse = .{
-                .base_url = allocator.dupe(u8, url) catch unreachable,
+                .base_url = try allocator.dupe(u8, url),
                 .endpoint_url = null,
                 .http_client = null,
                 .sse_reader = null,
@@ -515,3 +515,91 @@ pub const Client = struct {
         return tool.Result{ .stdout = content, .stderr = "", .exit_code = 0, .owns_stderr = false };
     }
 };
+
+// ── Tests ──────────────────────────────────────────────────────────────────
+
+test "buildRequestBody without params" {
+    const allocator = std.testing.allocator;
+    const body = try buildRequestBody(allocator, "tools/list", null);
+    defer allocator.free(body);
+    try std.testing.expect(std.mem.containsAtLeast(u8, body, 1, "\"method\":\"tools/list\""));
+    try std.testing.expect(!std.mem.containsAtLeast(u8, body, 1, "params"));
+}
+
+test "buildRequestBody with params" {
+    const allocator = std.testing.allocator;
+    const body = try buildRequestBody(allocator, "tools/call", "{\"name\":\"test\"}");
+    defer allocator.free(body);
+    try std.testing.expect(std.mem.containsAtLeast(u8, body, 1, "\"method\":\"tools/call\""));
+    try std.testing.expect(std.mem.containsAtLeast(u8, body, 1, "\"params\":{\"name\":\"test\"}"));
+}
+
+test "extractResult valid response" {
+    const allocator = std.testing.allocator;
+    const json = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}}";
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, json, .{});
+    defer parsed.deinit();
+    const result = try extractResult(parsed.value);
+    try std.testing.expect(result == .object);
+    try std.testing.expect(result.object.get("content") != null);
+}
+
+test "extractResult error response" {
+    const allocator = std.testing.allocator;
+    const json = "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32600,\"message\":\"Invalid Request\"}}";
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, json, .{});
+    defer parsed.deinit();
+    try std.testing.expectError(error.McpError, extractResult(parsed.value));
+}
+
+test "extractResult missing result" {
+    const allocator = std.testing.allocator;
+    const json = "{\"jsonrpc\":\"2.0\",\"id\":1}";
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, json, .{});
+    defer parsed.deinit();
+    try std.testing.expectError(error.McpInvalidResponse, extractResult(parsed.value));
+}
+
+test "extractResult non-object" {
+    const allocator = std.testing.allocator;
+    const json = "[1,2,3]";
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, json, .{});
+    defer parsed.deinit();
+    try std.testing.expectError(error.McpInvalidResponse, extractResult(parsed.value));
+}
+
+test "parseContent text content" {
+    const allocator = std.testing.allocator;
+    const json = "{\"content\":[{\"type\":\"text\",\"text\":\"hello world\"}]}";
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, json, .{});
+    defer parsed.deinit();
+    const content = try parseContent(allocator, parsed.value);
+    defer allocator.free(content);
+    try std.testing.expectEqualStrings("hello world", content);
+}
+
+test "parseContent empty content array" {
+    const allocator = std.testing.allocator;
+    const json = "{\"content\":[]}";
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, json, .{});
+    defer parsed.deinit();
+    const content = try parseContent(allocator, parsed.value);
+    defer allocator.free(content);
+    try std.testing.expectEqualStrings("", content);
+}
+
+test "parseContent missing content" {
+    const allocator = std.testing.allocator;
+    const json = "{\"result\":\"no content here\"}";
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, json, .{});
+    defer parsed.deinit();
+    try std.testing.expectError(error.McpMissingContent, parseContent(allocator, parsed.value));
+}
+
+test "parseContent non-object" {
+    const allocator = std.testing.allocator;
+    const json = "\"just a string\"";
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, json, .{});
+    defer parsed.deinit();
+    try std.testing.expectError(error.McpInvalidResponse, parseContent(allocator, parsed.value));
+}

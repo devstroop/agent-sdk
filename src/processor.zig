@@ -330,9 +330,9 @@ pub fn processTurnWithConfig(
                 };
 
                 var client: mcp.Client = switch (transport) {
-                    .http => mcp.Client.initHttp(allocator, io, cfg_val.url orelse "", name),
-                    .stdio => mcp.Client.initStdio(allocator, io, cfg_val.command orelse "", cfg_val.args orelse &.{}, cfg_val.env, name),
-                    .sse => mcp.Client.initSse(allocator, io, cfg_val.url orelse "", name),
+                    .http => try mcp.Client.initHttp(allocator, io, cfg_val.url orelse "", name),
+                    .stdio => try mcp.Client.initStdio(allocator, io, cfg_val.command orelse "", cfg_val.args orelse &.{}, cfg_val.env, name),
+                    .sse => try mcp.Client.initSse(allocator, io, cfg_val.url orelse "", name),
                 };
                 const tools = client.listTools(allocator, pa) catch |err| {
                     std.log.warn("MCP '{s}' tool discovery failed: {}", .{ name, err });

@@ -531,3 +531,45 @@ pub const Client = struct {
         try sse.parseEvents(self.allocator, reader, &sse_buf, context, callback);
     }
 };
+
+// ── Tests ───────────────────────────────────────────────────────────────────
+
+test "urlEncode: unreserved characters pass through" {
+    const testing = @import("std").testing;
+    const allocator = testing.allocator;
+    const result = try urlEncode(allocator, "abc/ABC-123_./~");
+    defer allocator.free(result);
+    try testing.expectEqualStrings("abc/ABC-123_./~", result);
+}
+
+test "urlEncode: space encoded as %20" {
+    const testing = @import("std").testing;
+    const allocator = testing.allocator;
+    const result = try urlEncode(allocator, "hello world");
+    defer allocator.free(result);
+    try testing.expectEqualStrings("hello%20world", result);
+}
+
+test "urlEncode: special characters encoded" {
+    const testing = @import("std").testing;
+    const allocator = testing.allocator;
+    const result = try urlEncode(allocator, "@#$%");
+    defer allocator.free(result);
+    try testing.expectEqualStrings("%40%23%24%25", result);
+}
+
+test "urlEncode: empty string" {
+    const testing = @import("std").testing;
+    const allocator = testing.allocator;
+    const result = try urlEncode(allocator, "");
+    defer allocator.free(result);
+    try testing.expectEqualStrings("", result);
+}
+
+test "urlEncode: mixed path" {
+    const testing = @import("std").testing;
+    const allocator = testing.allocator;
+    const result = try urlEncode(allocator, "/path/to/file with spaces.txt");
+    defer allocator.free(result);
+    try testing.expectEqualStrings("/path/to/file%20with%20spaces.txt", result);
+}
