@@ -80,6 +80,31 @@ pub const Session = struct {
         }
         return total / 4;
     }
+
+    /// Create an isolated sub-agent session inheriting provider/model from a parent session.
+    /// The sub-agent session starts with the system prompt already injected as the first message.
+    pub fn initSubAgent(
+        allocator: std.mem.Allocator,
+        parent: *const Session,
+        agent_name: []const u8,
+        system_prompt: []const u8,
+        task_id: []const u8,
+    ) !Session {
+        var s = try Session.init(allocator, .{
+            .id = task_id,
+            .slug = task_id,
+            .title = try std.fmt.allocPrint(allocator, "sub:{s}:{s}", .{ agent_name, task_id }),
+            .agent = agent_name,
+            .model_id = parent.model_id,
+            .provider_id = parent.provider_id,
+        });
+        // Inject the sub-agent's system prompt as the first message.
+        try s.addMessage(.{
+            .role = try allocator.dupe(u8, "system"),
+            .content = try allocator.dupe(u8, system_prompt),
+        });
+        return s;
+    }
 };
 
 pub const CreateOptions = struct {
@@ -164,4 +189,42 @@ test "estimatedTokens: basic" {
     try s.addMessage(.{ .role = try allocator.dupe(u8, "user"), .content = try allocator.dupe(u8, "four") });
     // role="user" (4) + content="four" (4) = 8 bytes / 4 = 2 tokens
     try testing.expectEqual(s.estimatedTokens(), 2);
+}
+
+test "initSubAgent: inherits parent model and has system prompt" {
+    const testing = @import("std").testing;
+    const allocator = testing.allocator;
+    var parent = try Session.init(allocator, .{
+        .id = "parent-session",
+        .model_id = "claude-sonnet",
+        .provider_id = "anthropic",
+    });
+    defer parent.deinit();
+
+    var sub = try Session.initSubAgent(allocator, &parent, "explore", "You are an explorer.", "task-001");
+    defer sub.deinit();
+
+    try testing.expectEqualStrings(sub.agent.?, "explore");
+    try testing.expectEqualStrings(sub.model_id.?, "claude-sonnet");
+    try testing.expectEqualStrings(sub.provider_id.?, "anthropic");
+    try testing.expectEqual(sub.messages.items.len, 1);
+    try testing.expectEqualStrings(sub.messages.items[0].role, "system");
+    try testing.expectEqualStrings(sub.messages.items[0].content, "You are an explorer.");
+}
+
+test "initSubAgent: isolation from parent" {
+    const testing = @import("std").testing;
+    const allocator = testing.allocator;
+    var parent = try Session.init(allocator, .{ .id = "parent" });
+    defer parent.deinit();
+    try parent.addMessage(.{ .role = try allocator.dupe(u8, "user"), .content = try allocator.dupe(u8, "hello") });
+
+    var sub = try Session.initSubAgent(allocator, &parent, "general", "You are a helper.", "task-002");
+    defer sub.deinit();
+
+    // Sub-agent session should be isolated — no parent messages
+    try testing.expectEqual(sub.messages.items.len, 1);
+    try testing.expectEqualStrings(sub.messages.items[0].role, "system");
+    // Parent should still have its own messages
+    try testing.expectEqual(parent.messages.items.len, 1);
 }

@@ -27,6 +27,7 @@
 //! - `permission`: Glob-based permission rule engine (allow/ask/deny)
 //! - `mcp`: MCP client with HTTP/stdio/SSE transport support
 //! - `processor`: Multi-turn agent loop with tool dispatch, compaction, permissions
+//! - `a2a`: Sub-agent orchestration — spawn sub-agents with full tool loops
 
 pub const types = @import("types.zig");
 pub const sse = @import("sse.zig");
@@ -40,3 +41,4 @@ pub const agent = @import("agent.zig");
 pub const mcp = @import("mcp.zig");
 pub const processor = @import("processor.zig");
 pub const session_json = @import("session_json.zig");
+pub const a2a = @import("a2a.zig");

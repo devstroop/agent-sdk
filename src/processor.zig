@@ -6,6 +6,7 @@ const permission_mod = @import("permission.zig");
 const agent_mod = @import("agent.zig");
 const config_mod = @import("config.zig");
 const mcp = @import("mcp.zig");
+const a2a = @import("a2a.zig");
 
 const ToolDispatch = struct {
     name: []const u8,
@@ -572,7 +573,7 @@ pub fn processTurnWithTools(
                 };
 
                 // Execute tool — catch errors so the LLM can recover
-                var tool_result = executeTool(allocator, io, writer, reader, provider, model_id, tc, mcp_clients) catch |err| {
+                var tool_result = executeTool(allocator, io, session, writer, reader, provider, model_id, tc, mcp_clients) catch |err| {
                     const err_msg = try std.fmt.allocPrint(allocator, "Error: {}", .{err});
                     defer allocator.free(err_msg);
                     try session.addToolResult(tc.id, err_msg, true);
@@ -722,7 +723,7 @@ fn buildToolDefs(allocator: std.mem.Allocator, params_arena: std.mem.Allocator) 
     return result;
 }
 
-fn executeTool(allocator: std.mem.Allocator, io: std.Io, writer: *std.Io.Writer, reader: ?*std.Io.Reader, provider: *llm.Provider, model_id: []const u8, tc: llm.ToolCall, mcp_clients: []mcp.Client) !tool.Result {
+fn executeTool(allocator: std.mem.Allocator, io: std.Io, session: *session_mod.Session, writer: *std.Io.Writer, reader: ?*std.Io.Reader, provider: *llm.Provider, model_id: []const u8, tc: llm.ToolCall, mcp_clients: []mcp.Client) !tool.Result {
     const args_parsed = try std.json.parseFromSlice(std.json.Value, allocator, tc.arguments, .{});
     defer args_parsed.deinit();
     const args = args_parsed.value;
@@ -794,17 +795,25 @@ fn executeTool(allocator: std.mem.Allocator, io: std.Io, writer: *std.Io.Writer,
     if (std.mem.eql(u8, tc.name, "task")) {
         const sub_name = args_obj.get("name") orelse return error.MissingArg;
         const prompt = args_obj.get("prompt") orelse return error.MissingArg;
-        const sub_agent_opt = agent_mod.getBuiltin(allocator, sub_name.string) catch return tool.Result.literal("", "Unknown sub-agent", 1);
-        if (sub_agent_opt == null) return tool.Result.literal("", "Unknown sub-agent", 1);
-        var sub_agent = sub_agent_opt.?;
-        defer sub_agent.deinit(allocator);
-        const sub_msgs = try allocator.alloc(llm.Message, 2);
-        defer allocator.free(sub_msgs);
-        sub_msgs[0] = .{ .role = try allocator.dupe(u8, "system"), .content = try allocator.dupe(u8, sub_agent.system_prompt) };
-        sub_msgs[1] = .{ .role = try allocator.dupe(u8, "user"), .content = try allocator.dupe(u8, prompt.string) };
-        const sub_resp = try provider.complete(.{ .model = model_id, .messages = sub_msgs[0..2] });
-        defer sub_resp.deinit(allocator);
-        return tool.Result{ .stdout = sub_resp.content, .stderr = "", .exit_code = 0, .owns_stderr = false };
+        const task = a2a.spawnSubAgent(
+            allocator,
+            io,
+            provider,
+            session,
+            sub_name.string,
+            prompt.string,
+            model_id,
+            a2a.SubAgentCallback.noop(),
+            a2a.SpawnOptions{},
+        ) catch |err| return tool.Result.literal("", try std.fmt.allocPrint(allocator, "Sub-agent failed: {}", .{err}), 1);
+        defer task.deinit(allocator);
+        const output = if (task.artifacts.len > 0 and task.artifacts[0].parts.len > 0)
+            task.artifacts[0].parts[0].text
+        else
+            "";
+        const stdout = try allocator.dupe(u8, output);
+        const exit_code: u8 = if (task.status.state == .completed) 0 else 1;
+        return tool.Result{ .stdout = stdout, .stderr = "", .exit_code = exit_code, .owns_stderr = false };
     }
 
     // MCP tool dispatch

@@ -7,6 +7,84 @@ pub const Mode = enum {
     subagent,
 };
 
+/// Capability bitmask describing what tools an agent can use.
+pub const CapabilitySet = packed struct {
+    read: bool = false,
+    write: bool = false,
+    edit_file: bool = false,
+    bash: bool = false,
+    glob: bool = false,
+    grep: bool = false,
+    webfetch: bool = false,
+    websearch: bool = false,
+    question: bool = false,
+    mcp: bool = false,
+    skill: bool = false,
+    todowrite: bool = false,
+    task: bool = false,
+
+    /// Returns the subset of capabilities that map to tool names.
+    pub fn toolNames(self: CapabilitySet, allocator: std.mem.Allocator) ![]const []const u8 {
+        var names = std.ArrayList([]const u8).initCapacity(allocator, 13) catch unreachable;
+        inline for (@typeInfo(CapabilitySet).@"struct".fields) |f| {
+            if (@field(self, f.name)) {
+                try names.append(allocator, f.name);
+            }
+        }
+        return names.toOwnedSlice(allocator);
+    }
+
+    /// Full set — all tools available.
+    pub fn full() CapabilitySet {
+        return CapabilitySet{
+            .read = true,
+            .write = true,
+            .edit_file = true,
+            .bash = true,
+            .glob = true,
+            .grep = true,
+            .webfetch = true,
+            .websearch = true,
+            .question = true,
+            .mcp = true,
+            .skill = true,
+            .todowrite = true,
+            .task = true,
+        };
+    }
+
+    /// Read-only exploration set.
+    pub fn explore() CapabilitySet {
+        return CapabilitySet{
+            .read = true,
+            .glob = true,
+            .grep = true,
+        };
+    }
+
+    /// Editing set — read, write, search, no bash.
+    pub fn edit() CapabilitySet {
+        return CapabilitySet{
+            .read = true,
+            .write = true,
+            .edit_file = true,
+            .glob = true,
+            .grep = true,
+        };
+    }
+};
+
+/// Descriptive skill tags for agent discovery.
+pub const SkillTag = enum {
+    code_exploration,
+    file_editing,
+    planning,
+    summarization,
+    code_review,
+    question_answering,
+    general_purpose,
+};
+
 pub const Agent = struct {
     name: []const u8,
     mode: Mode,
@@ -14,12 +92,17 @@ pub const Agent = struct {
     system_prompt: []const u8,
     /// Default model (providerID/modelID) if not overridden.
     default_model: ?[]const u8 = null,
+    /// What tools this agent is allowed to use.
+    capabilities: CapabilitySet = .{},
+    /// Skill tags for discovery.
+    skills: []const SkillTag = &.{},
 
     pub fn deinit(self: *Agent, allocator: std.mem.Allocator) void {
         allocator.free(self.name);
         allocator.free(self.description);
         allocator.free(self.system_prompt);
         if (self.default_model) |m| allocator.free(m);
+        if (self.skills.len > 0) allocator.free(self.skills);
     }
 };
 
@@ -96,26 +179,39 @@ fn systemPrompt(comptime name: []const u8) []const u8 {
 
 /// Look up a built-in agent definition.
 pub fn getBuiltin(allocator: std.mem.Allocator, name: []const u8) !?Agent {
-    const agents = comptime [_]struct { name: []const u8, mode: Mode, desc: []const u8 }{
-        .{ .name = "build", .mode = .primary, .desc = "The default agent. Executes tools based on configured permissions." },
-        .{ .name = "plan", .mode = .primary, .desc = "Planning agent for breaking down tasks." },
-        .{ .name = "ask", .mode = .primary, .desc = "Quick answer agent — no tools, just knowledge." },
-        .{ .name = "edit", .mode = .primary, .desc = "Editing agent — read/write/search tools, no bash/MCP/web." },
-        .{ .name = "review", .mode = .primary, .desc = "Review agent for analyzing sessions and providing assessment." },
-        .{ .name = "summary", .mode = .primary, .desc = "Summarization agent." },
-        .{ .name = "title", .mode = .primary, .desc = "Title generation agent." },
-        .{ .name = "compaction", .mode = .primary, .desc = "Context compaction agent." },
-        .{ .name = "explore", .mode = .subagent, .desc = "Codebase exploration agent." },
-        .{ .name = "general", .mode = .subagent, .desc = "General-purpose subagent." },
+    const agents = comptime [_]struct {
+        name: []const u8,
+        mode: Mode,
+        desc: []const u8,
+        capabilities: CapabilitySet,
+        skills: []const SkillTag,
+    }{
+        .{ .name = "build", .mode = .primary, .desc = "The default agent. Executes tools based on configured permissions.", .capabilities = CapabilitySet.full(), .skills = &.{.general_purpose} },
+        .{ .name = "plan", .mode = .primary, .desc = "Planning agent for breaking down tasks.", .capabilities = CapabilitySet{ .read = true, .glob = true, .grep = true }, .skills = &.{.planning} },
+        .{ .name = "ask", .mode = .primary, .desc = "Quick answer agent — no tools, just knowledge.", .capabilities = .{}, .skills = &.{.question_answering} },
+        .{ .name = "edit", .mode = .primary, .desc = "Editing agent — read/write/search tools, no bash/MCP/web.", .capabilities = CapabilitySet.edit(), .skills = &.{.file_editing} },
+        .{ .name = "review", .mode = .primary, .desc = "Review agent for analyzing sessions and providing assessment.", .capabilities = CapabilitySet{ .read = true, .glob = true, .grep = true }, .skills = &.{.code_review} },
+        .{ .name = "summary", .mode = .primary, .desc = "Summarization agent.", .capabilities = .{}, .skills = &.{.summarization} },
+        .{ .name = "title", .mode = .primary, .desc = "Title generation agent.", .capabilities = .{}, .skills = &.{.summarization} },
+        .{ .name = "compaction", .mode = .primary, .desc = "Context compaction agent.", .capabilities = .{}, .skills = &.{.summarization} },
+        .{ .name = "explore", .mode = .subagent, .desc = "Codebase exploration agent.", .capabilities = CapabilitySet.explore(), .skills = &.{.code_exploration} },
+        .{ .name = "general", .mode = .subagent, .desc = "General-purpose subagent.", .capabilities = CapabilitySet.full(), .skills = &.{.general_purpose} },
     };
 
     inline for (agents) |a| {
         if (std.mem.eql(u8, a.name, name)) {
+            const skills_owned = if (a.skills.len > 0) blk: {
+                const s = try allocator.alloc(SkillTag, a.skills.len);
+                @memcpy(s, a.skills);
+                break :blk s;
+            } else &.{};
             return Agent{
                 .name = try allocator.dupe(u8, a.name),
                 .mode = a.mode,
                 .description = try allocator.dupe(u8, a.desc),
                 .system_prompt = try allocator.dupe(u8, comptime systemPrompt(a.name)),
+                .capabilities = a.capabilities,
+                .skills = skills_owned,
             };
         }
     }
@@ -197,6 +293,119 @@ pub fn listPrimary(allocator: std.mem.Allocator) ![][]const u8 {
         result[i] = try allocator.dupe(u8, n);
     }
     return result;
+}
+
+/// Look up an agent by name (built-in or custom). Returns error.UnknownAgent if not found.
+pub fn discover(allocator: std.mem.Allocator, io: std.Io, name: []const u8) !Agent {
+    if (try getBuiltin(allocator, name)) |a| return a;
+    const custom = try loadAgentFiles(allocator, io);
+    defer {
+        for (custom) |*a| a.deinit(allocator);
+        allocator.free(custom);
+    }
+    for (custom) |a| {
+        if (std.mem.eql(u8, a.name, name)) {
+            return Agent{
+                .name = try allocator.dupe(u8, a.name),
+                .mode = a.mode,
+                .description = try allocator.dupe(u8, a.description),
+                .system_prompt = try allocator.dupe(u8, a.system_prompt),
+                .default_model = if (a.default_model) |m| try allocator.dupe(u8, m) else null,
+                .capabilities = a.capabilities,
+                .skills = if (a.skills.len > 0) blk: {
+                    const s = try allocator.alloc(SkillTag, a.skills.len);
+                    @memcpy(s, a.skills);
+                    break :blk s;
+                } else &.{},
+            };
+        }
+    }
+    return error.UnknownAgent;
+}
+
+/// List all known agent names (built-in and custom) filtered by capability.
+pub fn listByCapability(allocator: std.mem.Allocator, io: std.Io, filter: CapabilitySet) ![]AgentDescriptor {
+    return listFiltered(allocator, io, filter, null);
+}
+
+/// List all known agent names (built-in and custom) filtered by skill tag.
+pub fn listBySkill(allocator: std.mem.Allocator, io: std.Io, tag: SkillTag) ![]AgentDescriptor {
+    return listFiltered(allocator, io, null, tag);
+}
+
+/// Minimal descriptor returned by list queries.
+pub const AgentDescriptor = struct {
+    name: []const u8,
+    mode: Mode,
+    description: []const u8,
+    capabilities: CapabilitySet,
+    skills: []SkillTag,
+
+    pub fn deinit(self: *const AgentDescriptor, allocator: std.mem.Allocator) void {
+        allocator.free(self.name);
+        allocator.free(self.description);
+        if (self.skills.len > 0) allocator.free(self.skills);
+    }
+};
+
+fn listFiltered(allocator: std.mem.Allocator, io: std.Io, cap_filter: ?CapabilitySet, skill_tag: ?SkillTag) ![]AgentDescriptor {
+    var list = std.ArrayList(AgentDescriptor).initCapacity(allocator, 16) catch unreachable;
+
+    const builtin_names = comptime [_][]const u8{ "build", "plan", "ask", "edit", "review", "summary", "title", "compaction", "explore", "general" };
+    inline for (builtin_names) |bn| {
+        const a = (try getBuiltin(allocator, bn)).?;
+        if (matchesFilter(a.capabilities, a.skills, cap_filter, skill_tag)) {
+            try list.append(allocator, descriptorFromAgent(allocator, &a) catch continue);
+        }
+    }
+
+    if (loadAgentFiles(allocator, io)) |custom| {
+        defer {
+            for (custom) |*a| a.deinit(allocator);
+            allocator.free(custom);
+        }
+        for (custom) |a| {
+            if (matchesFilter(a.capabilities, a.skills, cap_filter, skill_tag)) {
+                try list.append(allocator, descriptorFromAgent(allocator, &a) catch continue);
+            }
+        }
+    } else |_| {}
+
+    return list.toOwnedSlice(allocator);
+}
+
+fn matchesFilter(caps: CapabilitySet, skills: []const SkillTag, cap_filter: ?CapabilitySet, skill_tag: ?SkillTag) bool {
+    if (skill_tag) |tag| {
+        var found = false;
+        for (skills) |s| {
+            if (s == tag) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) return false;
+    }
+    if (cap_filter) |filter| {
+        inline for (@typeInfo(CapabilitySet).@"struct".fields) |f| {
+            if (@field(filter, f.name) and !@field(caps, f.name)) return false;
+        }
+    }
+    return true;
+}
+
+fn descriptorFromAgent(allocator: std.mem.Allocator, a: *const Agent) !AgentDescriptor {
+    const skills_owned = if (a.skills.len > 0) blk: {
+        const s = try allocator.alloc(SkillTag, a.skills.len);
+        @memcpy(s, a.skills);
+        break :blk s;
+    } else &.{};
+    return AgentDescriptor{
+        .name = try allocator.dupe(u8, a.name),
+        .mode = a.mode,
+        .description = try allocator.dupe(u8, a.description),
+        .capabilities = a.capabilities,
+        .skills = skills_owned,
+    };
 }
 
 test "getBuiltin: found" {
@@ -284,4 +493,138 @@ test "listPrimary: returns 8 names" {
     }
     try testing.expectEqual(list.len, 8);
     try testing.expectEqualStrings(list[0], "build");
+}
+
+test "CapabilitySet: explore has read but not bash" {
+    const testing = @import("std").testing;
+    const caps = CapabilitySet.explore();
+    try testing.expect(caps.read);
+    try testing.expect(caps.glob);
+    try testing.expect(caps.grep);
+    try testing.expect(!caps.bash);
+    try testing.expect(!caps.write);
+    try testing.expect(!caps.edit_file);
+}
+
+test "CapabilitySet: edit has read/write/edit but not bash" {
+    const testing = @import("std").testing;
+    const caps = CapabilitySet.edit();
+    try testing.expect(caps.read);
+    try testing.expect(caps.write);
+    try testing.expect(caps.edit_file);
+    try testing.expect(caps.glob);
+    try testing.expect(caps.grep);
+    try testing.expect(!caps.bash);
+}
+
+test "CapabilitySet: full has all" {
+    const testing = @import("std").testing;
+    const caps = CapabilitySet.full();
+    inline for (@typeInfo(CapabilitySet).@"struct".fields) |f| {
+        try testing.expect(@field(caps, f.name));
+    }
+}
+
+test "CapabilitySet: toolNames converts to strings" {
+    const testing = @import("std").testing;
+    const allocator = testing.allocator;
+    const caps = CapabilitySet.explore();
+    const names = try caps.toolNames(allocator);
+    defer {
+        for (names) |n| allocator.free(n);
+        allocator.free(names);
+    }
+    try testing.expectEqual(names.len, 3);
+}
+
+test "getBuiltin: explore has capabilities and skills" {
+    const testing = @import("std").testing;
+    const allocator = testing.allocator;
+    const agent = (try getBuiltin(allocator, "explore")).?;
+    defer agent.deinit(allocator);
+    try testing.expect(agent.capabilities.read);
+    try testing.expect(agent.capabilities.glob);
+    try testing.expect(agent.capabilities.grep);
+    try testing.expect(!agent.capabilities.bash);
+    try testing.expectEqual(agent.skills.len, 1);
+    try testing.expect(agent.skills[0] == .code_exploration);
+}
+
+test "getBuiltin: edit agent capabilities" {
+    const testing = @import("std").testing;
+    const allocator = testing.allocator;
+    const agent = (try getBuiltin(allocator, "edit")).?;
+    defer agent.deinit(allocator);
+    try testing.expect(agent.capabilities.read);
+    try testing.expect(agent.capabilities.write);
+    try testing.expect(agent.capabilities.edit_file);
+    try testing.expect(!agent.capabilities.bash);
+    try testing.expectEqual(agent.skills.len, 1);
+    try testing.expect(agent.skills[0] == .file_editing);
+}
+
+test "getBuiltin: ask has no capabilities" {
+    const testing = @import("std").testing;
+    const allocator = testing.allocator;
+    const agent = (try getBuiltin(allocator, "ask")).?;
+    defer agent.deinit(allocator);
+    inline for (@typeInfo(CapabilitySet).@"struct".fields) |f| {
+        try testing.expect(!(@field(agent.capabilities, f.name)));
+    }
+    try testing.expect(agent.skills[0] == .question_answering);
+}
+
+test "discover: finds builtin agent" {
+    const testing = @import("std").testing;
+    const allocator = testing.allocator;
+    const agent = try discover(allocator, std.Io.reader(std.io.getStdIn()), "build");
+    defer agent.deinit(allocator);
+    try testing.expectEqualStrings(agent.name, "build");
+    try testing.expect(agent.capabilities.read);
+    try testing.expect(agent.capabilities.bash);
+}
+
+test "discover: UnknownAgent for nonexistent" {
+    const testing = @import("std").testing;
+    const allocator = testing.allocator;
+    try testing.expectError(error.UnknownAgent, discover(allocator, std.Io.reader(std.io.getStdIn()), "nonexistent-agent-zzz"));
+}
+
+test "listBySkill: finds code_exploration agents" {
+    const testing = @import("std").testing;
+    const allocator = testing.allocator;
+    const descriptors = try listBySkill(allocator, std.Io.reader(std.io.getStdIn()), .code_exploration);
+    defer {
+        for (descriptors) |d| d.deinit(allocator);
+        allocator.free(descriptors);
+    }
+    try testing.expect(descriptors.len >= 1);
+    var found_explore = false;
+    for (descriptors) |d| {
+        if (std.mem.eql(u8, d.name, "explore")) found_explore = true;
+    }
+    try testing.expect(found_explore);
+}
+
+test "listByCapability: finds agents with read capability" {
+    const testing = @import("std").testing;
+    const allocator = testing.allocator;
+    const descriptors = try listByCapability(allocator, std.Io.reader(std.io.getStdIn()), CapabilitySet{ .read = true });
+    defer {
+        for (descriptors) |d| d.deinit(allocator);
+        allocator.free(descriptors);
+    }
+    try testing.expect(descriptors.len >= 1);
+}
+
+test "matchesFilter: skill tag match" {
+    const testing = @import("std").testing;
+    try testing.expect(matchesFilter(.{}, &.{.code_exploration}, null, .code_exploration));
+    try testing.expect(!matchesFilter(.{}, &.{.code_review}, null, .code_exploration));
+}
+
+test "matchesFilter: capability filter" {
+    const testing = @import("std").testing;
+    try testing.expect(matchesFilter(CapabilitySet{ .read = true, .glob = true }, &.{}, CapabilitySet{ .read = true }, null));
+    try testing.expect(!matchesFilter(CapabilitySet{ .read = true }, &.{}, CapabilitySet{ .read = true, .bash = true }, null));
 }
