@@ -453,15 +453,19 @@ pub fn processTurnWithTools(
                 const marker = try std.fmt.allocPrint(allocator, "[{d} previous exchanges omitted for length]", .{omitted / 2});
                 try new_msgs.append(allocator, .{ .role = try allocator.dupe(u8, "system"), .content = marker });
             }
-            // Keep last N non-system messages
+            // Keep last N non-system messages (in correct chronological order)
             var kept: usize = 0;
-            var i: usize = session.messages.items.len;
-            while (i > 0 and kept < keep_exchanges * 2) {
-                i -= 1;
-                const orig = &session.messages.items[i];
+            var keep_start: usize = session.messages.items.len;
+            while (keep_start > 0 and kept < keep_exchanges * 2) {
+                keep_start -= 1;
+                if (!std.mem.eql(u8, session.messages.items[keep_start].role, "system")) {
+                    kept += 1;
+                }
+            }
+            // Append in forward order (keep_start..len)
+            for (session.messages.items[keep_start..]) |*orig| {
                 if (!std.mem.eql(u8, orig.role, "system")) {
                     try new_msgs.append(allocator, try copyMessageShallow(allocator, orig));
-                    kept += 1;
                 }
             }
             // Free old messages
@@ -572,6 +576,7 @@ pub fn processTurnWithTools(
 
                 // Expand !command lines in tool output (bash ! expansion)
                 const expanded = try expandBangCommands(allocator, io, tool_result.stdout);
+                defer allocator.free(expanded);
                 try session.addToolResult(tc.id, expanded, is_err);
 
                 // Progressive skill disclosure: inject skill bodies as system
@@ -604,10 +609,11 @@ pub fn processTurnWithTools(
 /// Expand !command lines in tool output — runs inline bash commands
 /// and injects their output prefixed with "# " (Claude Code pattern).
 /// Lines starting with "!" (unescaped) are executed; their output replaces the line.
+/// Always returns an owned slice — caller must free with allocator.
 fn expandBangCommands(allocator: std.mem.Allocator, io: std.Io, stdout: []const u8) ![]const u8 {
-    // Fast path: no bang commands
+    // Fast path: no bang commands — return a copy so caller always owns the result
     if (std.mem.indexOf(u8, stdout, "\n!")) |_| {} else {
-        return stdout;
+        return try allocator.dupe(u8, stdout);
     }
 
     var result = std.ArrayList(u8).initCapacity(allocator, stdout.len) catch unreachable;
