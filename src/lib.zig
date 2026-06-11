@@ -10,3 +10,4 @@ pub const client = @import("client.zig");
 pub const config = @import("config.zig");
 pub const tool = @import("tool.zig");
 pub const permission = @import("permission.zig");
+pub const llm = @import("llm.zig");
