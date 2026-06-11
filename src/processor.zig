@@ -286,6 +286,7 @@ pub fn processTurnWithConfig(
     top_p: ?f64,
     variant: ?[]const u8,
     config: ?*const config_mod.Config,
+    sub_agent_callback: a2a.SubAgentCallback,
 ) !ProcessResult {
     var params_arena = std.heap.ArenaAllocator.init(allocator);
     defer params_arena.deinit();
@@ -365,7 +366,7 @@ pub fn processTurnWithConfig(
         allocator.free(all_tools);
     }
 
-    return processTurnWithTools(allocator, io, provider, session, model_id, skip_perms, format_json, on_token, show_thinking, writer, reader, temperature, max_tokens, top_p, variant, all_tools, mcp_clients.items, a2a.SubAgentCallback.noop());
+    return processTurnWithTools(allocator, io, provider, session, model_id, skip_perms, format_json, on_token, show_thinking, writer, reader, temperature, max_tokens, top_p, variant, all_tools, mcp_clients.items, sub_agent_callback);
 }
 
 /// Shallow-copy a message, preserving all fields including `tool_calls` and `tool_call_id`.

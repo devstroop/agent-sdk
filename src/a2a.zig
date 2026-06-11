@@ -171,7 +171,10 @@ pub fn spawnSubAgent(
 
     // 5. Determine allowed tools from agent capabilities
     const allowed_names: []const []const u8 = if (opts.allowed_tools) |names| names else blk: {
-        const cap_names = try a.capabilities.toolNames(allocator);
+        const cap_names = if (a.capabilities.mcp) blk2: {
+            // With MCP, include all mcp/ prefixed tools from parent session
+            break :blk2 try a.capabilities.toolNames(allocator);
+        } else try a.capabilities.toolNames(allocator);
         errdefer {
             for (cap_names) |n| allocator.free(n);
             allocator.free(cap_names);
@@ -221,7 +224,7 @@ pub fn spawnSubAgent(
         &writer,
         null, // reader: null — no interactive input for sub-agents
         null, // temperature
-        null, // max_tokens
+        if (opts.token_budget > 0) opts.token_budget else null, // max_tokens
         null, // top_p
         null, // variant
         tool_defs,

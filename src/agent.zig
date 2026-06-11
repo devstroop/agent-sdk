@@ -11,23 +11,27 @@ pub const Mode = enum {
 pub const CapabilitySet = packed struct {
     read: bool = false,
     write: bool = false,
-    edit_file: bool = false,
+    edit: bool = false,
     bash: bool = false,
     glob: bool = false,
     grep: bool = false,
     webfetch: bool = false,
     websearch: bool = false,
     question: bool = false,
+    plan: bool = false,
+    snapshot: bool = false,
     mcp: bool = false,
     skill: bool = false,
     todowrite: bool = false,
     task: bool = false,
 
     /// Returns the subset of capabilities that map to tool names.
+    /// Fields that don't correspond to dispatch tools (like mcp) are excluded.
     pub fn toolNames(self: CapabilitySet, allocator: std.mem.Allocator) ![]const []const u8 {
         var names = std.ArrayList([]const u8).initCapacity(allocator, 13) catch unreachable;
         inline for (@typeInfo(CapabilitySet).@"struct".fields) |f| {
             if (@field(self, f.name)) {
+                comptime if (std.mem.eql(u8, f.name, "mcp")) continue;
                 try names.append(allocator, f.name);
             }
         }
@@ -39,13 +43,15 @@ pub const CapabilitySet = packed struct {
         return CapabilitySet{
             .read = true,
             .write = true,
-            .edit_file = true,
+            .edit = true,
             .bash = true,
             .glob = true,
             .grep = true,
             .webfetch = true,
             .websearch = true,
             .question = true,
+            .plan = true,
+            .snapshot = true,
             .mcp = true,
             .skill = true,
             .todowrite = true,
@@ -63,11 +69,11 @@ pub const CapabilitySet = packed struct {
     }
 
     /// Editing set — read, write, search, no bash.
-    pub fn edit() CapabilitySet {
+    pub fn onlyEdit() CapabilitySet {
         return CapabilitySet{
             .read = true,
             .write = true,
-            .edit_file = true,
+            .edit = true,
             .glob = true,
             .grep = true,
         };
@@ -189,7 +195,7 @@ pub fn getBuiltin(allocator: std.mem.Allocator, name: []const u8) !?Agent {
         .{ .name = "build", .mode = .primary, .desc = "The default agent. Executes tools based on configured permissions.", .capabilities = CapabilitySet.full(), .skills = &.{.general_purpose} },
         .{ .name = "plan", .mode = .primary, .desc = "Planning agent for breaking down tasks.", .capabilities = CapabilitySet{ .read = true, .glob = true, .grep = true }, .skills = &.{.planning} },
         .{ .name = "ask", .mode = .primary, .desc = "Quick answer agent — no tools, just knowledge.", .capabilities = .{}, .skills = &.{.question_answering} },
-        .{ .name = "edit", .mode = .primary, .desc = "Editing agent — read/write/search tools, no bash/MCP/web.", .capabilities = CapabilitySet.edit(), .skills = &.{.file_editing} },
+        .{ .name = "edit", .mode = .primary, .desc = "Editing agent — read/write/search tools, no bash/MCP/web.", .capabilities = CapabilitySet.onlyEdit(), .skills = &.{.file_editing} },
         .{ .name = "review", .mode = .primary, .desc = "Review agent for analyzing sessions and providing assessment.", .capabilities = CapabilitySet{ .read = true, .glob = true, .grep = true }, .skills = &.{.code_review} },
         .{ .name = "summary", .mode = .primary, .desc = "Summarization agent.", .capabilities = .{}, .skills = &.{.summarization} },
         .{ .name = "title", .mode = .primary, .desc = "Title generation agent.", .capabilities = .{}, .skills = &.{.summarization} },
@@ -503,15 +509,15 @@ test "CapabilitySet: explore has read but not bash" {
     try testing.expect(caps.grep);
     try testing.expect(!caps.bash);
     try testing.expect(!caps.write);
-    try testing.expect(!caps.edit_file);
+    try testing.expect(!caps.edit);
 }
 
 test "CapabilitySet: edit has read/write/edit but not bash" {
     const testing = @import("std").testing;
-    const caps = CapabilitySet.edit();
+    const caps = CapabilitySet.onlyEdit();
     try testing.expect(caps.read);
     try testing.expect(caps.write);
-    try testing.expect(caps.edit_file);
+    try testing.expect(caps.edit);
     try testing.expect(caps.glob);
     try testing.expect(caps.grep);
     try testing.expect(!caps.bash);
@@ -557,7 +563,7 @@ test "getBuiltin: edit agent capabilities" {
     defer agent.deinit(allocator);
     try testing.expect(agent.capabilities.read);
     try testing.expect(agent.capabilities.write);
-    try testing.expect(agent.capabilities.edit_file);
+    try testing.expect(agent.capabilities.edit);
     try testing.expect(!agent.capabilities.bash);
     try testing.expectEqual(agent.skills.len, 1);
     try testing.expect(agent.skills[0] == .file_editing);
