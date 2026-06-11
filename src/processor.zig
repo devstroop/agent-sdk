@@ -462,6 +462,17 @@ pub fn processTurnWithTools(
                     kept += 1;
                 }
             }
+            // Never orphan tool messages from their assistant: if the first kept
+            // non-system message is a tool, walk backward to include its assistant.
+            while (keep_start > 0) {
+                const role = session.messages.items[keep_start].role;
+                if (std.mem.eql(u8, role, "system") or !std.mem.eql(u8, role, "tool")) break;
+                keep_start -= 1;
+                // Skip system messages when walking back through the tool block
+                while (keep_start > 0 and std.mem.eql(u8, session.messages.items[keep_start].role, "system")) {
+                    keep_start -= 1;
+                }
+            }
             // Append in forward order (keep_start..len)
             for (session.messages.items[keep_start..]) |*orig| {
                 if (!std.mem.eql(u8, orig.role, "system")) {
