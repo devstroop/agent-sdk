@@ -88,13 +88,13 @@ pub const Config = struct {
 
 pub const ProviderConfig = struct {
     name: []const u8,
-    npm: []const u8,
+    npm: ?[]const u8 = null,
     options: ProviderOptions,
     models: ?std.StringHashMap(ModelConfig) = null,
 
     pub fn deinit(self: *ProviderConfig, allocator: std.mem.Allocator) void {
         allocator.free(self.name);
-        allocator.free(self.npm);
+        if (self.npm) |n| allocator.free(n);
         self.options.deinit(allocator);
         if (self.models) |*models| {
             var iter = models.iterator();
@@ -265,9 +265,9 @@ pub fn parse(allocator: std.mem.Allocator, json_text: []const u8) !Config {
                 errdefer allocator.free(ak);
                 if (entry.value_ptr.* != .object) continue;
                 const aobj = entry.value_ptr.*.object;
-                const desc = try allocator.dupe(u8, aobj.get("description").?.string);
+                const desc = try allocator.dupe(u8, (aobj.get("description") orelse return error.InvalidConfig).string);
                 errdefer allocator.free(desc);
-                const sp = try allocator.dupe(u8, aobj.get("systemPrompt").?.string);
+                const sp = try allocator.dupe(u8, (aobj.get("systemPrompt") orelse return error.InvalidConfig).string);
                 errdefer allocator.free(sp);
                 try agent_map.put(ak, .{ .description = desc, .systemPrompt = sp });
             }
@@ -378,8 +378,8 @@ fn parseProviderConfig(allocator: std.mem.Allocator, val: json.Value) !ProviderC
     const name = try allocator.dupe(u8, obj.get("name").?.string);
     errdefer allocator.free(name);
 
-    const npm = try allocator.dupe(u8, obj.get("npm").?.string);
-    errdefer allocator.free(npm);
+    const npm = if (obj.get("npm")) |nv| try allocator.dupe(u8, nv.string) else null;
+    errdefer if (npm) |n| allocator.free(n);
 
     const opts_val = obj.get("options") orelse return error.InvalidConfig;
     var options = try parseProviderOptions(allocator, opts_val);
@@ -416,7 +416,7 @@ fn parseProviderOptions(allocator: std.mem.Allocator, val: json.Value) !Provider
     if (val != .object) return error.InvalidConfig;
     const obj = val.object;
 
-    const baseURL = try allocator.dupe(u8, obj.get("baseURL").?.string);
+    const baseURL = if (obj.get("baseURL")) |bv| try allocator.dupe(u8, bv.string) else try allocator.dupe(u8, "");
     errdefer allocator.free(baseURL);
 
     var headers: ?std.StringHashMap([]const u8) = null;
