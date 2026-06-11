@@ -273,17 +273,29 @@ pub const Client = struct {
             argv[i + 1] = arg;
         }
 
+        // Build environ map from config if env vars are provided
+        var env_map: std.process.Environ.Map = undefined;
+        var env_map_ptr: ?*const std.process.Environ.Map = null;
+        if (state.env) |*env| {
+            env_map = std.process.Environ.Map.init(self.allocator);
+            errdefer env_map.deinit();
+            var it = env.iterator();
+            while (it.next()) |entry| {
+                try env_map.put(entry.key_ptr.*, entry.value_ptr.*);
+            }
+            env_map_ptr = &env_map;
+        }
+
         const spawn_opts: std.process.SpawnOptions = .{
             .argv = argv,
             .stdin = .pipe,
             .stdout = .pipe,
             .stderr = .pipe,
+            .environ_map = env_map_ptr,
         };
 
-        // Env override not yet supported with SpawnOptions.environ_map
-        _ = state.env;
-
         const child = try std.process.spawn(self.io, spawn_opts);
+        if (env_map_ptr != null) env_map.deinit();
         state.stdin_file = child.stdin.?;
         state.stdout_file = child.stdout.?;
         state.child = child;
