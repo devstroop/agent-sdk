@@ -393,6 +393,75 @@ fn copyMessageShallow(allocator: std.mem.Allocator, orig: *const llm.Message) !l
     };
 }
 
+/// Attempt to summarize a slice of messages using the LLM.
+/// Returns the summary string on success, null on any failure.
+/// Caller owns the returned string (must free with allocator).
+fn trySummarizeMessages(
+    allocator: std.mem.Allocator,
+    provider: *llm.Provider,
+    model_id: []const u8,
+    messages: []const llm.Message,
+) !?[]const u8 {
+    if (messages.len == 0) return null;
+
+    // Build a compact text representation of the messages to summarize
+    var text_buf: std.ArrayList(u8) = .empty;
+    defer text_buf.deinit(allocator);
+
+    for (messages) |*msg| {
+        if (msg.role.len > 0 and msg.content.len > 0) {
+            const prefix = switch (msg.role[0]) {
+                's' => "System",
+                'u' => "User",
+                'a' => "Assistant",
+                't' => "Tool",
+                else => msg.role,
+            };
+            try text_buf.appendSlice(allocator, prefix);
+            try text_buf.appendSlice(allocator, ": ");
+            // Truncate very long tool outputs to keep summarization cheap
+            const max_len: usize = 2000;
+            if (msg.content.len > max_len) {
+                try text_buf.appendSlice(allocator, msg.content[0..max_len]);
+                try text_buf.appendSlice(allocator, "\n[...truncated...]");
+            } else {
+                try text_buf.appendSlice(allocator, msg.content);
+            }
+            try text_buf.appendSlice(allocator, "\n\n");
+        }
+    }
+    const conversation_text = try text_buf.toOwnedSlice(allocator);
+    defer allocator.free(conversation_text);
+
+    const summary_prompt = try std.fmt.allocPrint(allocator,
+        \\Summarize the following conversation excerpt concisely. Keep all:
+        \\- Key decisions made
+        \\- Facts discovered (file paths, error messages, config values)
+        \\- Actions taken and their results
+        \\- Unresolved questions or blockers
+        \\
+        \\Format as compact bullet points. Do not restate the prompt.
+        \\
+        \\{s}
+    , .{conversation_text});
+    defer allocator.free(summary_prompt);
+
+    const summary_msgs = [_]llm.Message{
+        .{ .role = "user", .content = summary_prompt },
+    };
+
+    const response = provider.complete(.{
+        .model = model_id,
+        .messages = &summary_msgs,
+        .temperature = 0.3,
+        .max_tokens = 1000,
+    }) catch return null;
+    defer response.deinit(allocator);
+
+    if (response.content.len == 0) return null;
+    return try allocator.dupe(u8, response.content);
+}
+
 pub fn processTurnWithTools(
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -430,11 +499,10 @@ pub fn processTurnWithTools(
             return ProcessResult{ .text = try allocator.dupe(u8, ""), .exit_reason = try allocator.dupe(u8, "max_turns"), .input_tokens = input_tokens, .output_tokens = output_tokens };
         }
 
-        // Compaction: if approaching token limit, compact messages
-        // Uses inline truncation (keep system + last N exchanges) as a cheap fallback
-        // before attempting LLM-based summarization.
+        // Compaction: if approaching token limit, compact messages.
+        // Phase 1: LLM-based summarization of older exchanges.
+        // Phase 2: inline truncation fallback (keep system + last N exchanges).
         if (session.estimatedTokens() > 8000) {
-            // Phase 1: inline compaction — keep system messages + last 5 exchanges
             const keep_exchanges: usize = 5;
             var system_indices = std.ArrayList(usize).initCapacity(allocator, session.messages.items.len) catch unreachable;
             defer system_indices.deinit(allocator);
@@ -446,19 +514,8 @@ pub fn processTurnWithTools(
                     non_system_count += 1;
                 }
             }
-            const total_keep = system_indices.items.len + @min(keep_exchanges * 2, non_system_count);
-            var new_msgs = std.ArrayList(llm.Message).initCapacity(allocator, total_keep + 1) catch unreachable;
-            for (system_indices.items) |idx| {
-                const orig = &session.messages.items[idx];
-                try new_msgs.append(allocator, try copyMessageShallow(allocator, orig));
-            }
-            // Omission marker
-            if (non_system_count > keep_exchanges * 2) {
-                const omitted = non_system_count - keep_exchanges * 2;
-                const marker = try std.fmt.allocPrint(allocator, "[{d} previous exchanges omitted for length]", .{omitted / 2});
-                try new_msgs.append(allocator, .{ .role = try allocator.dupe(u8, "system"), .content = marker });
-            }
-            // Keep last N non-system messages (in correct chronological order)
+
+            // Find the cut-off: last N non-system messages to keep
             var kept: usize = 0;
             var keep_start: usize = session.messages.items.len;
             while (keep_start > 0 and kept < keep_exchanges * 2) {
@@ -467,27 +524,70 @@ pub fn processTurnWithTools(
                     kept += 1;
                 }
             }
-            // Never orphan tool messages from their assistant: if the first kept
-            // non-system message is a tool, walk backward to include its assistant.
+            // Walk back past orphaned tool messages
             while (keep_start > 0) {
                 const role = session.messages.items[keep_start].role;
                 if (std.mem.eql(u8, role, "system") or !std.mem.eql(u8, role, "tool")) break;
                 keep_start -= 1;
-                // Skip system messages when walking back through the tool block
                 while (keep_start > 0 and std.mem.eql(u8, session.messages.items[keep_start].role, "system")) {
                     keep_start -= 1;
                 }
             }
-            // Append in forward order (keep_start..len)
-            for (session.messages.items[keep_start..]) |*orig| {
-                if (!std.mem.eql(u8, orig.role, "system")) {
+
+            // Attempt LLM summarization if omitted portion is substantial (≥3 exchanges)
+            const after_systems: usize = if (system_indices.items.len > 0)
+                system_indices.items[system_indices.items.len - 1] + 1
+            else
+                0;
+            const omitted_count = keep_start -| after_systems;
+
+            const llm_summary: ?[]const u8 = if (omitted_count >= 6) blk: {
+                const omitted = session.messages.items[after_systems..keep_start];
+                break :blk trySummarizeMessages(allocator, provider, model_id, omitted) catch null;
+            } else null;
+
+            if (llm_summary) |summary| {
+                // Phase 1 success: keep system msgs + summary + last N exchanges
+                var new_msgs = std.ArrayList(llm.Message).initCapacity(allocator, system_indices.items.len + 1 + keep_exchanges * 2) catch unreachable;
+                for (system_indices.items) |idx| {
+                    const orig = &session.messages.items[idx];
                     try new_msgs.append(allocator, try copyMessageShallow(allocator, orig));
                 }
+                try new_msgs.append(allocator, .{
+                    .role = try allocator.dupe(u8, "system"),
+                    .content = try std.fmt.allocPrint(allocator, "[Compacted conversation summary]\n{s}", .{summary}),
+                });
+                allocator.free(summary);
+                for (session.messages.items[keep_start..]) |*orig| {
+                    if (!std.mem.eql(u8, orig.role, "system")) {
+                        try new_msgs.append(allocator, try copyMessageShallow(allocator, orig));
+                    }
+                }
+                for (session.messages.items) |*msg| msg.deinit(allocator);
+                session.messages.deinit(allocator);
+                session.messages = new_msgs;
+            } else {
+                // Phase 2: inline truncation fallback — keep system + last 5 exchanges
+                const total_keep = system_indices.items.len + @min(keep_exchanges * 2, non_system_count);
+                var new_msgs = std.ArrayList(llm.Message).initCapacity(allocator, total_keep + 1) catch unreachable;
+                for (system_indices.items) |idx| {
+                    const orig = &session.messages.items[idx];
+                    try new_msgs.append(allocator, try copyMessageShallow(allocator, orig));
+                }
+                if (non_system_count > keep_exchanges * 2) {
+                    const omitted = non_system_count - keep_exchanges * 2;
+                    const marker = try std.fmt.allocPrint(allocator, "[{d} previous exchanges omitted for length]", .{omitted / 2});
+                    try new_msgs.append(allocator, .{ .role = try allocator.dupe(u8, "system"), .content = marker });
+                }
+                for (session.messages.items[keep_start..]) |*orig| {
+                    if (!std.mem.eql(u8, orig.role, "system")) {
+                        try new_msgs.append(allocator, try copyMessageShallow(allocator, orig));
+                    }
+                }
+                for (session.messages.items) |*msg| msg.deinit(allocator);
+                session.messages.deinit(allocator);
+                session.messages = new_msgs;
             }
-            // Free old messages
-            for (session.messages.items) |*msg| msg.deinit(allocator);
-            session.messages.deinit(allocator);
-            session.messages = new_msgs;
         }
 
         const msgs = session.buildMessages(null);
