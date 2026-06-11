@@ -1,4 +1,4 @@
-# agent-sdk
+# Agent SDK
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Zig](https://img.shields.io/badge/zig-0.16.0-orange)](https://ziglang.org/download/)
