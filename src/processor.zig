@@ -265,7 +265,7 @@ pub fn processTurn(
         for (tools) |*t| t.deinit(allocator);
         allocator.free(tools);
     }
-    return processTurnWithTools(allocator, io, provider, session, model_id, skip_perms, format_json, on_token, show_thinking, writer, reader, temperature, max_tokens, top_p, variant, tools, &.{}, a2a.SubAgentCallback.noop());
+    return processTurnWithTools(allocator, io, provider, session, model_id, skip_perms, format_json, on_token, show_thinking, writer, reader, temperature, max_tokens, top_p, variant, tools, &.{}, a2a.SubAgentCallback.noop(), 25);
 }
 
 /// Like processTurn but accepts a config for MCP server discovery.
@@ -287,6 +287,7 @@ pub fn processTurnWithConfig(
     variant: ?[]const u8,
     config: ?*const config_mod.Config,
     sub_agent_callback: a2a.SubAgentCallback,
+    max_turns: u32,
 ) !ProcessResult {
     var params_arena = std.heap.ArenaAllocator.init(allocator);
     defer params_arena.deinit();
@@ -366,7 +367,7 @@ pub fn processTurnWithConfig(
         allocator.free(all_tools);
     }
 
-    return processTurnWithTools(allocator, io, provider, session, model_id, skip_perms, format_json, on_token, show_thinking, writer, reader, temperature, max_tokens, top_p, variant, all_tools, mcp_clients.items, sub_agent_callback);
+    return processTurnWithTools(allocator, io, provider, session, model_id, skip_perms, format_json, on_token, show_thinking, writer, reader, temperature, max_tokens, top_p, variant, all_tools, mcp_clients.items, sub_agent_callback, max_turns);
 }
 
 /// Shallow-copy a message, preserving all fields including `tool_calls` and `tool_call_id`.
@@ -411,6 +412,7 @@ pub fn processTurnWithTools(
     tools: []const llm.ToolDef,
     mcp_clients: []mcp.Client,
     sub_agent_callback: a2a.SubAgentCallback,
+    max_turns: u32,
 ) !ProcessResult {
     _ = show_thinking; // reserved for reasoning block display
 
@@ -423,7 +425,7 @@ pub fn processTurnWithTools(
 
     while (true) {
         turn += 1;
-        if (turn > 25) {
+        if (turn > max_turns) {
             if (format_json) try writeJsonLine(writer, allocator, .{ .type = "error", .message = "Too many turns" });
             return ProcessResult{ .text = try allocator.dupe(u8, ""), .exit_reason = try allocator.dupe(u8, "max_turns"), .input_tokens = input_tokens, .output_tokens = output_tokens };
         }
