@@ -265,7 +265,7 @@ pub fn processTurn(
         for (tools) |*t| t.deinit(allocator);
         allocator.free(tools);
     }
-    return processTurnWithTools(allocator, io, provider, session, model_id, skip_perms, format_json, on_token, show_thinking, writer, reader, temperature, max_tokens, top_p, variant, tools, &.{});
+    return processTurnWithTools(allocator, io, provider, session, model_id, skip_perms, format_json, on_token, show_thinking, writer, reader, temperature, max_tokens, top_p, variant, tools, &.{}, a2a.SubAgentCallback.noop());
 }
 
 /// Like processTurn but accepts a config for MCP server discovery.
@@ -365,7 +365,7 @@ pub fn processTurnWithConfig(
         allocator.free(all_tools);
     }
 
-    return processTurnWithTools(allocator, io, provider, session, model_id, skip_perms, format_json, on_token, show_thinking, writer, reader, temperature, max_tokens, top_p, variant, all_tools, mcp_clients.items);
+    return processTurnWithTools(allocator, io, provider, session, model_id, skip_perms, format_json, on_token, show_thinking, writer, reader, temperature, max_tokens, top_p, variant, all_tools, mcp_clients.items, a2a.SubAgentCallback.noop());
 }
 
 /// Shallow-copy a message, preserving all fields including `tool_calls` and `tool_call_id`.
@@ -409,6 +409,7 @@ pub fn processTurnWithTools(
     variant: ?[]const u8,
     tools: []const llm.ToolDef,
     mcp_clients: []mcp.Client,
+    sub_agent_callback: a2a.SubAgentCallback,
 ) !ProcessResult {
     _ = show_thinking; // reserved for reasoning block display
 
@@ -573,7 +574,7 @@ pub fn processTurnWithTools(
                 };
 
                 // Execute tool — catch errors so the LLM can recover
-                var tool_result = executeTool(allocator, io, session, writer, reader, provider, model_id, tc, mcp_clients) catch |err| {
+                var tool_result = executeTool(allocator, io, session, writer, reader, provider, model_id, tc, mcp_clients, sub_agent_callback) catch |err| {
                     const err_msg = try std.fmt.allocPrint(allocator, "Error: {}", .{err});
                     defer allocator.free(err_msg);
                     try session.addToolResult(tc.id, err_msg, true);
@@ -723,7 +724,7 @@ fn buildToolDefs(allocator: std.mem.Allocator, params_arena: std.mem.Allocator) 
     return result;
 }
 
-fn executeTool(allocator: std.mem.Allocator, io: std.Io, session: *session_mod.Session, writer: *std.Io.Writer, reader: ?*std.Io.Reader, provider: *llm.Provider, model_id: []const u8, tc: llm.ToolCall, mcp_clients: []mcp.Client) !tool.Result {
+fn executeTool(allocator: std.mem.Allocator, io: std.Io, session: *session_mod.Session, writer: *std.Io.Writer, reader: ?*std.Io.Reader, provider: *llm.Provider, model_id: []const u8, tc: llm.ToolCall, mcp_clients: []mcp.Client, sub_agent_callback: a2a.SubAgentCallback) !tool.Result {
     const args_parsed = try std.json.parseFromSlice(std.json.Value, allocator, tc.arguments, .{});
     defer args_parsed.deinit();
     const args = args_parsed.value;
@@ -803,7 +804,7 @@ fn executeTool(allocator: std.mem.Allocator, io: std.Io, session: *session_mod.S
             sub_name.string,
             prompt.string,
             model_id,
-            a2a.SubAgentCallback.noop(),
+            sub_agent_callback,
             a2a.SpawnOptions{},
         ) catch |err| return tool.Result.literal("", try std.fmt.allocPrint(allocator, "Sub-agent failed: {}", .{err}), 1);
         defer task.deinit(allocator);

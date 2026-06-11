@@ -226,6 +226,7 @@ pub fn spawnSubAgent(
         null, // variant
         tool_defs,
         &.{}, // mcp_clients: empty — MCP tools excluded from sub-agents
+        SubAgentCallback.noop(), // sub_agent_callback: noop — prevent infinite nesting
     ) catch |err| {
         callback.onStatusChange(callback.context, task_id, .failed, @errorName(err));
         return error.SpawnFailed;
